@@ -1,0 +1,97 @@
+name: Publish macOS Release
+
+on:
+  release:
+    types:
+      - published
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  publish:
+    name: Build and attach DMG (Apple silicon)
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v6
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+
+      - name: Ensure scripts are executable
+        run: chmod +x ./gradlew macApp/scripts/build.sh
+
+      - name: Import signing certificate
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: |
+          test -n "$MAC_CERT_P12_BASE64"
+          test -n "$MAC_CERT_PASSWORD"
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          printf '%s' "$MAC_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
+      - name: Build app
+        env:
+          MAC_SIGNING_IDENTITY: Relay Code Signing
+        run: |
+          macApp/scripts/build.sh
+          codesign --verify --deep macApp/build/Relay.app
+          codesign -dr - macApp/build/Relay.app 2>&1 | grep -q 'certificate leaf'
+
+      - name: Self-test
+        run: macApp/build/Relay.app/Contents/MacOS/Relay --self-test
+
+      - name: Create DMG
+        id: dmg
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' macApp/Info.plist)"
+          test "$TAG" = "v$VERSION"
+
+          mkdir -p dist/staging
+          cp -R macApp/build/Relay.app dist/staging/
+          ln -s /Applications dist/staging/Applications
+
+          DMG="dist/Relay-$TAG-arm64.dmg"
+          hdiutil create -volname Relay -srcfolder dist/staging -format UDZO -ov "$DMG"
+
+          (cd dist && shasum -a 256 "Relay-$TAG-arm64.dmg" > "Relay-$TAG-arm64.dmg.sha256")
+          echo "path=$DMG" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ steps.dmg.outputs.path }}
+
+      - name: Attach DMG to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          DMG_PATH: ${{ steps.dmg.outputs.path }}
+        run: gh release upload "$TAG" "$DMG_PATH" "$DMG_PATH.sha256"

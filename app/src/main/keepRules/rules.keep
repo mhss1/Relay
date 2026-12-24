@@ -1,0 +1,2 @@
+# Ktor's debugger detection references JVM management classes that don't exist on Android.
+-dontwarn java.lang.management.**

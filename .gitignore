@@ -1,0 +1,17 @@
+build/
+.gradle
+.kotlin/
+.externalNativeBuild
+.cxx
+/captures
+/app/release
+local.properties
+*.iml
+.idea/
+.DS_Store
+*.jks
+*.keystore
+.codex-output
+.agents
+.claude
+AGENTS.md

@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Relay Dev</string>
+    <string name="otp_listener_label">Relay Dev OTP</string>
+    <string name="share_label">Send to Mac (Dev)</string>
+    <string name="clipboard_tile_label">Send clipboard to Mac (Dev)</string>
+</resources>
